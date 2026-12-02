@@ -18,8 +18,10 @@ import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.util.Log
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
@@ -40,6 +42,7 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private val shellColor = Color.parseColor("#202022")
+    private lateinit var rootView: android.widget.FrameLayout
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -66,6 +69,9 @@ class MainActivity : Activity() {
             settings.allowContentAccess = false
             settings.mediaPlaybackRequiresUserGesture = false
             setBackgroundColor(shellColor)
+            // Lets the page tell us its resolved theme so the native chrome
+            // (window backdrop + system bars) matches it exactly.
+            addJavascriptInterface(ShellBridge(), "OpenSquillaShell")
 
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
@@ -89,6 +95,13 @@ class MainActivity : Activity() {
                         ""
                     }
                     if (host == "127.0.0.1" || host == "localhost") handler.proceed() else handler.cancel()
+                }
+
+                override fun onPageFinished(view: WebView, url: String) {
+                    super.onPageFinished(view, url)
+                    if (url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost")) {
+                        injectThemeSync(view)
+                    }
                 }
             }
 
@@ -140,11 +153,12 @@ class MainActivity : Activity() {
         // Chromium renders content across the whole WebView bounds and ignores
         // View padding, so edge-to-edge insets must be applied to a container
         // around the WebView instead of the WebView itself.
-        val root = android.widget.FrameLayout(this).apply {
+        rootView = android.widget.FrameLayout(this).apply {
             // Also cover the native layer behind WebView corners; the default
             // window background must never leak through as black.
             setBackgroundColor(shellColor)
         }
+        val root = rootView
         root.addView(
             webView,
             android.widget.FrameLayout.LayoutParams(
@@ -477,4 +491,109 @@ class MainActivity : Activity() {
         }
         super.onDestroy()
     }
+
+    // ── Theme sync (0.5.8 UI is light by default; the shell used to be
+    //    hard-coded to the 0.5.4 dark surface, which left a dark strip above
+    //    and below the light page on Android 15's forced edge-to-edge). ──
+
+    inner class ShellBridge {
+        @JavascriptInterface
+        fun setShell(backgroundColor: String, light: Boolean) {
+            val parsed = try {
+                Color.parseColor(backgroundColor)
+            } catch (e: IllegalArgumentException) {
+                return
+            }
+            applyShellChrome(parsed, light)
+        }
+    }
+
+    private fun applyShellChrome(color: Int, light: Boolean) {
+        runOnUiThread {
+            if (this::rootView.isInitialized) rootView.setBackgroundColor(color)
+            if (this::webView.isInitialized) webView.setBackgroundColor(color)
+            // statusBarColor/navigationBarColor are ignored from API 35 on, but
+            // keeping them set keeps older devices (and 3-button nav) in sync.
+            @Suppress("DEPRECATION")
+            if (Build.VERSION.SDK_INT < 35) {
+                window.statusBarColor = color
+                window.navigationBarColor = color
+            }
+            if (Build.VERSION.SDK_INT >= 30) {
+                val controller = window.insetsController ?: return@runOnUiThread
+                val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                controller.setSystemBarsAppearance(if (light) mask else 0, mask)
+            } else {
+                @Suppress("DEPRECATION")
+                var flags = window.decorView.systemUiVisibility
+                @Suppress("DEPRECATION")
+                flags = if (light) {
+                    flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                } else {
+                    flags and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+                }
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = flags
+            }
+        }
+    }
+
+    /** Reports the page's resolved background + brightness, and re-reports on
+     *  theme switches (the UI writes data-theme on <html>). */
+    private fun injectThemeSync(view: WebView) {
+        val js = """
+            (function () {
+              if (window.__osqShellSync) return;
+              window.__osqShellSync = true;
+              function resolveBg() {
+                var b = getComputedStyle(document.body).backgroundColor;
+                if (!b || b === 'rgba(0, 0, 0, 0)' || b === 'transparent') {
+                  b = getComputedStyle(document.documentElement).backgroundColor;
+                }
+                return b;
+              }
+              function isLight(b) {
+                var m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(b || '');
+                if (!m) return true;
+                var lum = (0.299 * +m[1] + 0.587 * +m[2] + 0.114 * +m[3]) / 255;
+                return lum > 0.5;
+              }
+              // Chrome reports rgb()/rgba(); Color.parseColor only takes #rrggbb.
+              function toHex(b) {
+                var m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(b || '');
+                if (!m) return null;
+                var h = '#';
+                for (var i = 1; i <= 3; i++) {
+                  var v = (+m[i]).toString(16);
+                  h += v.length < 2 ? '0' + v : v;
+                }
+                return h;
+              }
+              function push() {
+                try {
+                  var b = resolveBg();
+                  var hex = toHex(b);
+                  if (window.OpenSquillaShell && hex) {
+                    window.OpenSquillaShell.setShell(hex, isLight(b));
+                  }
+                } catch (e) {}
+              }
+              push();
+              try {
+                new MutationObserver(push).observe(document.documentElement, {
+                  attributes: true,
+                  attributeFilter: ['class', 'data-theme', 'style']
+                });
+              } catch (e) {}
+              try {
+                window.matchMedia('(prefers-color-scheme: dark)')
+                  .addEventListener('change', function () { setTimeout(push, 60); });
+              } catch (e) {}
+              setInterval(push, 2000);
+            })();
+        """.trimIndent()
+        view.evaluateJavascript(js, null)
+    }
+
 }
