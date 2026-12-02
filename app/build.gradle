@@ -31,6 +31,24 @@ android {
     chaquopy {
         defaultConfig {
             pip {
+                // Optional pip index override for slow/blocked direct PyPI
+                // access (e.g. builds in mainland China). Set in
+                // ~/.gradle/gradle.properties:
+                //   opensquillaPipIndex=https://pypi.tuna.tsinghua.edu.cn/simple
+                // Leave unset to use Chaquopy's default (pypi.org + its own
+                // prebuilt-wheel repository).
+                def pipIndex = (findProperty('opensquillaPipIndex') ?: '').toString().trim()
+                // Always restate Chaquopy's own prebuilt-wheel repository: the
+                // plugin omits it once the user supplies --index-url, and
+                // without it pip silently falls back to building sdists.
+                // --only-binary keeps that failure loud instead of building
+                // host-arch wheels that would never run on the device.
+                def pipOpts = ['--extra-index-url', 'https://chaquo.com/pypi-13.1',
+                               '--only-binary=:all:']
+                if (pipIndex) {
+                    pipOpts += ['--index-url', pipIndex]
+                }
+                options(*pipOpts)
                 // ── Synced with upstream opensquilla v0.5.8 pyproject floors ──
                 // Core runtime
                 install 'starlette>=1.6.0'
@@ -64,8 +82,6 @@ android {
                 install 'yoyo-migrations>=8.2,<10'
                 install 'sqlparse>=0.6.0'
                 install 'questionary>=2.1'
-                // MCP-native tools: the whole stack is pure Python.
-                install 'mcp>=2.2.0,<3'
                 // Native deps with Chaquopy prebuilt wheels. Floors relaxed
                 // versus upstream: Chaquopy ships pillow 11.0.0, cryptography
                 // 42.0.8, lxml 5.3.0, pyyaml 6.0.3, greenlet 3.0.1 for cp312 arm64-v8a.
@@ -99,6 +115,8 @@ android {
                 //   watchfiles/httptools/uvloop -> uvicorn[standard] extras
                 //   tokenizers/onnxruntime/lightgbm -> ML router (stubbed, see
                 //       squilla_router notes in README)
+                //   mcp (>=2.2 SDK)         -> needs jsonschema -> rpds-py (Rust,
+                //       no Android wheel); MCP tools raise at call time
             }
         }
     }

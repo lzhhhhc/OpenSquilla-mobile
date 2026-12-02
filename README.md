@@ -238,12 +238,48 @@ upstream tag:
    `aiohttp`/`multidict`/`yarl` (discord.py, qq-botpy), `pdfplumber` +
    `pypdfium2` (PDF tables), `sqlite-vec` (vector memory),
    `duckduckgo-search`, `watchfiles`/`httptools`/`uvloop` (uvicorn extras),
+   `mcp` SDK (needs `jsonschema` → `rpds-py`, a Rust extension with no
+   Android wheel; MCP tools fail at call time), and
    `tokenizers`/`onnxruntime`/`lightgbm` (ML router).
 
-9. Smoke test before pushing:
+9. Local build overrides: set `opensquillaPipIndex` in
+   `~/.gradle/gradle.properties` to a pip mirror for the pure-Python
+   dependencies (e.g. `https://pypi.tuna.tsinghua.edu.cn/simple` in mainland
+   China). The build always restates `https://chaquo.com/pypi-13.1` as an
+   extra index and passes `--only-binary=:all:`, so a missing prebuilt wheel
+   fails loudly instead of compiling a host-arch sdist.
+
+10. Smoke test before pushing:
    `PYTHONPATH=app/src/main/python python -c "import opensquilla_android"` plus
    a desktop venv boot check of `opensquilla_android.serve()` against
    `http://127.0.0.1:18790/api/sessions`.
+
+## Building on the phone
+
+This repo builds on the phone itself (Ubuntu proot, aarch64) with the same
+toolchain used for the v0.5.8 sync. One-time setup:
+
+1. JDK 17: `apt-get install -y openjdk-17-jdk-headless` (already present in
+   this environment; export `JAVA_HOME=/usr/lib/jvm/java-17-openjdk-arm64`).
+2. Android SDK: install `cmdline-tools`, then
+   `sdkmanager --sdk_root=/root/Android "platforms;android-35" "build-tools;35.0.0"`.
+   Point `local.properties` (`sdk.dir=/root/Android`) at it.
+3. **aapt2 is x86-64-only upstream** — on aarch64, AGP cannot run it. Use a
+   native arm64 aapt2 (AOSP build, wrapper script + `shim.py` for the aapt2
+   daemon protocol) at `/opt/aapt2-arm64/`, and set in
+   `~/.gradle/gradle.properties`:
+   `android.aapt2FromMavenOverride=/root/Android/build-tools/35.0.0/aapt2`.
+4. Optional pip mirror for slow direct PyPI access:
+   `opensquillaPipIndex=https://pypi.tuna.tsinghua.edu.cn/simple` (see
+   `app/build.gradle`; `https://chaquo.com/pypi-13.1` is always kept as the
+   extra index for prebuilt Android wheels, together with
+   `--only-binary=:all:`).
+5. Build: `./gradlew assembleDebug` → `app/build/outputs/apk/debug/app-debug.apk`.
+
+Note: the Chaquopy dependency set excludes everything without an arm64
+Android wheel (`--only-binary=:all:` fails the build loudly if upstream adds
+one). Installing the APK from an adb shell is blocked by the device's
+app-permission policy — finish the install through a file manager.
 
 ## License
 Apache-2.0, see [LICENSE](LICENSE). This mobile packaging is a derivative work of [opensquilla/opensquilla](https://github.com/opensquilla/opensquilla) which is licensed under Apache-2.0; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party notices.
