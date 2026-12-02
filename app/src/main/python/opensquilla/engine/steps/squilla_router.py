@@ -2049,7 +2049,22 @@ async def apply_squilla_router(ctx: TurnContext) -> TurnContext:
     if _strategy_name(router_cfg) == "lightgbm_model":
         from opensquilla.engine.steps.model_router import apply_model_router
 
-        return await apply_model_router(ctx)
+        try:
+            return await apply_model_router(ctx)
+        except Exception as exc:
+            # Android port: the LightGBM/ONNX inference weights are stubbed out
+            # of the APK (no onnxruntime/lightgbm wheel exists on-device), so
+            # the model router can never load here. With require_router_runtime
+            # False (the Android default) fall through to the heuristic router
+            # instead of failing the whole turn; an explicit strict setting
+            # still surfaces the error.
+            if getattr(router_cfg, "require_router_runtime", True):
+                raise
+            log.warning(
+                "squilla_router.model_router_unavailable",
+                error_type=type(exc).__name__,
+                error=str(exc)[:200],
+            )
 
     # Capacity follows the actual semantic user input, never a shorter
     # process-local routing hint (for example a Goal objective snapshot).

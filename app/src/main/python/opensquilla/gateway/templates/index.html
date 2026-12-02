@@ -66,8 +66,12 @@
          mobile rules are the final cascade layer. -->
     <style id="android-mobile-overlay-fix">
       @media screen and (max-width: 900px) {
-        html { -webkit-text-size-adjust: 100%; }
+        html { -webkit-text-size-adjust: 100%; overflow-x: hidden; }
         body { overflow-x: hidden; }
+        /* Phones have no pointer for a scrollbar, but a wide child still paints
+           the horizontal track as a grey band over the composer. Hide both. */
+        * { scrollbar-width: none; -ms-overflow-style: none; }
+        ::-webkit-scrollbar { width: 0; height: 0; }
         .composer-model-routing,
         .composer-run-mode,
         .composer-add-menu {
